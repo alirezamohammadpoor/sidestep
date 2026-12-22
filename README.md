@@ -41,3 +41,12 @@ login, copy `com.alirezamohammadpoor.paperlinks.plist` to `~/Library/LaunchAgent
 
 Add a `Rule` to `rules` in `main.swift` with the app's bundle id, the web host
 and the path shapes the app is known to open, plus self-test cases.
+
+## Known limits
+
+- The first click right after Claude starts may still go to the browser, because Claude builds its link tree lazily.
+- A drag or text selection can't start on a matched link: the mouse down is held back.
+- It only acts when the allowed app is already in front.
+- A link drawn as a button or card with no link element within 8 parents passes through.
+- Link lookup runs inside the click path (2 to 3 ms measured in Claude, 100 ms cap). Measure it for each source app you add.
+- Not yet tested with real input: modifier clicks, double clicks, multiple displays, permission being revoked while running.
