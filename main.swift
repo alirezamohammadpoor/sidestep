@@ -1,12 +1,12 @@
-// Paper Links: a plain click on a Paper file link in an allowed app opens the
-// Paper app instead of the browser. Every other click passes through untouched.
+// Paper Links: a plain click on a link that belongs to a desktop app (Paper,
+// Linear, Spotify, Discord) in an allowed app opens that app instead of the
+// browser. Every other click passes through untouched.
 // Listens to the left mouse button only. No keyboard, network, logging or files.
 
 import AppKit
 import ApplicationServices
 
 let allowedApps: Set<String> = ["com.anthropic.claudefordesktop"]
-let paperID = "com.todesktop.2601167vjw8xe"
 let maxParents = 8
 let axTimeout: Float = 0.05
 /// Upper bound for a whole lookup; one slow answer can add axTimeout on top.
@@ -15,19 +15,49 @@ let stillDistance: CGFloat = 3
 
 // MARK: - Rules (pure, covered by --self-test)
 
-/// Returns the paper:// link for a Paper file link, or nil for anything else.
-func paperLink(for url: URL) -> URL? {
-    guard let parts = URLComponents(url: url, resolvingAgainstBaseURL: true),
-          parts.scheme?.lowercased() == "https",
-          parts.host?.lowercased() == "app.paper.design",
-          parts.port == nil, parts.user == nil, parts.password == nil,
-          let match = parts.percentEncodedPath.wholeMatch(
-              of: /\/file\/([A-Za-z0-9]+)(?:\/([A-Za-z0-9]+))?\/?/)
-    else { return nil }
+/// One desktop app and the web links it takes over.
+struct Rule: Sendable {
+    let app: String
+    let appID: String
+    let host: String
+    /// The app link for a percent-encoded path on `host`, or nil to leave it alone.
+    let convert: @Sendable (String) -> String?
+}
 
-    var link = "paper://file/\(match.1)"
-    if let page = match.2 { link += "/\(page)" }
-    return URL(string: link)
+/// Only path shapes each app is known to open. Query and fragment are dropped.
+let rules: [Rule] = [
+    Rule(app: "Paper", appID: "com.todesktop.2601167vjw8xe", host: "app.paper.design") { path in
+        guard let m = path.wholeMatch(of: /\/file\/([A-Za-z0-9]+)(?:\/([A-Za-z0-9]+))?\/?/) else { return nil }
+        return "paper://file/\(m.1)" + (m.2.map { "/\($0)" } ?? "")
+    },
+    // Page kinds from linear.app's own app-association file.
+    Rule(app: "Linear", appID: "com.linear", host: "linear.app") { path in
+        guard let m = path.wholeMatch(
+            of: /\/([A-Za-z0-9-]+)\/(issue|team|my-issues|project|view|initiative|document|inbox)((?:\/[A-Za-z0-9._~-]+)*)\/?/)
+        else { return nil }
+        return "linear://\(m.1)/\(m.2)\(m.3)"
+    },
+    Rule(app: "Spotify", appID: "com.spotify.client", host: "open.spotify.com") { path in
+        guard let m = path.wholeMatch(
+            of: /(?:\/intl-[a-z]{2})?\/(track|album|artist|playlist|episode|show)\/([A-Za-z0-9]+)\/?/)
+        else { return nil }
+        return "spotify:\(m.1):\(m.2)"
+    },
+    Rule(app: "Discord", appID: "com.hnc.Discord", host: "discord.com") { path in
+        guard let m = path.wholeMatch(of: /\/channels\/(@me|[0-9]+)((?:\/[0-9]+){1,2})\/?/) else { return nil }
+        return "discord://-/channels/\(m.1)\(m.2)"
+    },
+]
+
+/// The app link for a web link and the app that takes it, or nil for anything else.
+func appLink(for url: URL) -> (link: URL, appID: String)? {
+    guard let parts = URLComponents(url: url, resolvingAgainstBaseURL: true),
+          parts.scheme?.lowercased() == "https", let host = parts.host?.lowercased(),
+          parts.port == nil, parts.user == nil, parts.password == nil,
+          let rule = rules.first(where: { $0.host == host }),
+          let link = rule.convert(parts.percentEncodedPath).flatMap(URL.init(string:))
+    else { return nil }
+    return (link, rule.appID)
 }
 
 /// Clicks with a modifier key keep their normal meaning.
@@ -38,14 +68,16 @@ func isPlainClick(_ flags: CGEventFlags) -> Bool {
 /// A mouse down that was held back, waiting for its mouse up.
 struct HeldClick {
     let original: URL
-    let paper: URL
+    let link: URL
+    let appID: String
     let point: CGPoint
     let clickCount: Int64
 
     init?(url: URL?, flags: CGEventFlags, point: CGPoint, clickCount: Int64) {
-        guard isPlainClick(flags), let url, let paper = paperLink(for: url) else { return nil }
+        guard isPlainClick(flags), let url, let target = appLink(for: url) else { return nil }
         self.original = url
-        self.paper = paper
+        self.link = target.link
+        self.appID = target.appID
         self.point = point
         self.clickCount = clickCount
     }
@@ -84,9 +116,27 @@ func runSelfTest() -> Never {
         ("ordinary link", "https://example.com/file/01ABC", nil),
         ("extra path part", "https://app.paper.design/file/01ABC/Pa1/more", nil),
         ("encoded characters", "https://app.paper.design/file/01ABC%2FPa1", nil),
+        ("linear issue", "https://linear.app/acme/issue/ALI-19/some-title", "linear://acme/issue/ALI-19/some-title"),
+        ("linear issue, short", "https://linear.app/acme/issue/ALI-19", "linear://acme/issue/ALI-19"),
+        ("linear project", "https://linear.app/acme/project/demo-1a2b/overview", "linear://acme/project/demo-1a2b/overview"),
+        ("linear query dropped", "https://linear.app/acme/issue/ALI-19?x=1", "linear://acme/issue/ALI-19"),
+        ("linear home page", "https://linear.app/", nil),
+        ("linear marketing", "https://linear.app/docs/conceptual-model", nil),
+        ("linear settings", "https://linear.app/acme/settings/account", nil),
+        ("linear login", "https://linear.app/login", nil),
+        ("linear lookalike", "https://linear.app.example.com/acme/issue/ALI-19", nil),
+        ("linear http", "http://linear.app/acme/issue/ALI-19", nil),
+        ("spotify track", "https://open.spotify.com/track/4uLU6hMCjMI75M1A2tKUQC?si=abc", "spotify:track:4uLU6hMCjMI75M1A2tKUQC"),
+        ("spotify localized", "https://open.spotify.com/intl-sv/album/1DFixLWuPkv3KT3TnV35m3", "spotify:album:1DFixLWuPkv3KT3TnV35m3"),
+        ("spotify home", "https://open.spotify.com/", nil),
+        ("spotify other host", "https://spotify.com/track/4uLU6hMCjMI75M1A2tKUQC", nil),
+        ("discord channel", "https://discord.com/channels/123/456", "discord://-/channels/123/456"),
+        ("discord message", "https://discord.com/channels/123/456/789", "discord://-/channels/123/456/789"),
+        ("discord direct message", "https://discord.com/channels/@me/456", "discord://-/channels/@me/456"),
+        ("discord invite", "https://discord.com/invite/abc", nil),
     ]
     for test in links {
-        let result = URL(string: test.input).flatMap(paperLink)?.absoluteString
+        let result = URL(string: test.input).flatMap { appLink(for: $0)?.link }?.absoluteString
         check("link: \(test.name) -> \(result ?? "untouched")", result == test.expected)
     }
 
@@ -98,7 +148,7 @@ func runSelfTest() -> Never {
         HeldClick(url: url, flags: flags, point: start, clickCount: count)
     }
 
-    check("click: Paper link is held", hold(file)?.paper.absoluteString == "paper://file/01ABC/Pa1")
+    check("click: Paper link is held", hold(file)?.link.absoluteString == "paper://file/01ABC/Pa1")
     check("click: ordinary link passes", hold(web) == nil)
     check("click: no link passes", hold(nil) == nil)
     for (name, flag) in [("cmd", CGEventFlags.maskCommand), ("ctrl", .maskControl),
@@ -175,6 +225,17 @@ final class ClickCatcher {
     private let workspace = NSWorkspace.shared
     private var tap: CFMachPort?
     private var held: HeldClick?
+    /// Where each target app lives. Looked up once, and again if it was missing.
+    private var appLocations: [String: URL] = [:]
+
+    private func location(of appID: String) -> URL? {
+        if let known = appLocations[appID], FileManager.default.fileExists(atPath: known.path) {
+            return known
+        }
+        let found = workspace.urlForApplication(withBundleIdentifier: appID)
+        appLocations[appID] = found
+        return found
+    }
 
     func start() -> Bool {
         let mask = CGEventMask(1 << CGEventType.leftMouseDown.rawValue)
@@ -214,7 +275,7 @@ final class ClickCatcher {
                       url: linkURL(at: event.location, in: pid), flags: event.flags,
                       point: event.location,
                       clickCount: event.getIntegerValueField(.mouseEventClickState)),
-                  workspace.urlForApplication(withBundleIdentifier: paperID) != nil
+                  location(of: click.appID) != nil
             else { return false }
             held = click
             return true
@@ -225,7 +286,7 @@ final class ClickCatcher {
             let opens = click.opens(at: event.location) { point in
                 allowedAppPID(at: point).flatMap { linkURL(at: point, in: $0) }
             }
-            if opens { DispatchQueue.main.async { self.open(click) } }
+            if opens { open(click) }
             return true
 
         case .tapDisabledByTimeout, .tapDisabledByUserInput:
@@ -255,11 +316,11 @@ final class ClickCatcher {
     }
 
     private func open(_ click: HeldClick) {
-        guard let paper = workspace.urlForApplication(withBundleIdentifier: paperID) else {
+        guard let app = location(of: click.appID) else {
             workspace.open(click.original)
             return
         }
-        workspace.open([click.paper], withApplicationAt: paper, configuration: .init()) { _, error in
+        workspace.open([click.link], withApplicationAt: app, configuration: .init()) { _, error in
             // The click was held back, so fall back to the default browser.
             if error != nil { NSWorkspace.shared.open(click.original) }
         }
@@ -275,7 +336,7 @@ final class ClickCatcher {
             wakeElementTree(of: pid)
             Thread.sleep(forTimeInterval: 1)
             var queue = [AXUIElementCreateApplication(pid)], index = 0
-            var links = 0, https = 0, paperLinks = 0, tested = 0, matched = 0, slowest = 0.0
+            var links = 0, https = 0, appLinks = 0, tested = 0, matched = 0, slowest = 0.0
             while index < queue.count, index < 20_000 {
                 let element = queue[index]
                 index += 1
@@ -284,7 +345,7 @@ final class ClickCatcher {
                 links += 1
                 guard let url = attribute(element, kAXURLAttribute) as? URL else { continue }
                 if url.scheme == "https", url.host != nil { https += 1 }
-                if paperLink(for: url) != nil { paperLinks += 1 }
+                if appLink(for: url) != nil { appLinks += 1 }
                 guard let frame = attribute(element, "AXFrame") else { continue }
                 var rect = CGRect.zero
                 AXValueGetValue(frame as! AXValue, .cgRect, &rect)
@@ -296,7 +357,7 @@ final class ClickCatcher {
                 tested += 1
                 if hit == url { matched += 1 }
             }
-            print("links: \(links), full https address: \(https), Paper file links: \(paperLinks)")
+            print("links: \(links), full https address: \(https), app links: \(appLinks)")
             print("looked up by position: \(tested), same address: \(matched),",
                   "slowest: \(Int(slowest * 1000)) ms")
         }

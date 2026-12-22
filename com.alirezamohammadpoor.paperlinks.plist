@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<!-- Starts Paper Links at login. Not installed: copy to ~/Library/LaunchAgents to use it. -->
+<!-- Starts Paper Links at login. Copy to ~/Library/LaunchAgents. -->
 <plist version="1.0">
 <dict>
 	<key>Label</key>
