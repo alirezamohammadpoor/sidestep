@@ -230,10 +230,8 @@ func linkURL(at point: CGPoint, in pid: pid_t) -> URL? {
             lookupNote = "address on a \(values[0] as? String ?? "?")"
             return url
         }
-        guard CFGetTypeID(values[2]) == AXUIElementGetTypeID() else {
-            lookupNote = "no link here (\(values[0] as? String ?? "?"))"
-            return nil
-        }
+        // The page itself, or the end of the parents: search below from here.
+        if values[0] as? String == "AXWebArea" || CFGetTypeID(values[2]) != AXUIElementGetTypeID() { break }
         element = values[2] as! AXUIElement
     }
     // A message that was just drawn can answer with its whole row instead of
@@ -244,7 +242,8 @@ func linkURL(at point: CGPoint, in pid: pid_t) -> URL? {
         lookupNote = "link, found by searching under the pointer"
         return url
     }
-    lookupNote = "no link within \(maxParents) parents: " + trail.joined(separator: ">")
+    lookupNote = (Date() >= deadline ? "ran out of time searching: " : "no link within \(maxParents) parents: ")
+        + trail.joined(separator: ">")
     return nil
 }
 
@@ -263,7 +262,7 @@ func linkBelow(_ start: AXUIElement, at point: CGPoint, deadline: Date) -> URL? 
                       CFGetTypeID(values[2]) == AXValueGetTypeID() else { continue }
                 var frame = CGRect.zero
                 guard AXValueGetValue(values[2] as! AXValue, .cgRect, &frame), frame.contains(point) else { continue }
-                if values[0] as? String == "AXLink" { return values[1] as? URL }
+                if let url = values[1] as? URL, values[0] as? String != "AXWebArea" { return url }
                 next.append(child)
             }
         }
