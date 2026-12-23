@@ -1,4 +1,4 @@
-# Paper Links
+# Sidestep
 
 A tiny Mac helper. A plain click on a web link that belongs to a desktop app
 opens that app directly, without the browser.
@@ -26,16 +26,16 @@ helper catches the click instead.
 ## Build and install
 
     ./build.sh
-    ditto "build/Paper Links.app" ~/Applications/"Paper Links.app"
-    open ~/Applications/"Paper Links.app"
+    ditto "build/Sidestep.app" ~/Applications/"Sidestep.app"
+    open ~/Applications/"Sidestep.app"
 
 Grant it Accessibility in System Settings > Privacy & Security. To start it at
-login, copy `com.alirezamohammadpoor.paperlinks.plist` to `~/Library/LaunchAgents`.
+login, copy `com.alirezamohammadpoor.sidestep.plist` to `~/Library/LaunchAgents`.
 
 ## Check
 
-    PaperLinks --self-test   # link and click rules
-    PaperLinks --probe       # looks up every visible link like a click would, prints counts
+    Sidestep --self-test   # link and click rules
+    Sidestep --probe       # looks up every visible link like a click would, prints counts
 
 ## Add an app
 

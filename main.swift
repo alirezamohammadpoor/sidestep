@@ -1,10 +1,11 @@
-// Paper Links: a plain click on a link that belongs to a desktop app (Paper,
+// Sidestep: a plain click on a link that belongs to a desktop app (Paper,
 // Linear, Spotify, Discord) in an allowed app opens that app instead of the
 // browser. Every other click passes through untouched.
 // Listens to the left mouse button only. No keyboard, network, logging or files.
 
 import AppKit
 import os
+import SwiftUI
 import ApplicationServices
 
 let allowedApps: Set<String> = ["com.anthropic.claudefordesktop"]
@@ -272,10 +273,10 @@ func shape(of url: URL) -> String {
 /// Why the last lookup ended as it did. Never holds an address.
 nonisolated(unsafe) var lookupNote = ""
 
-/// Off unless `defaults write com.alirezamohammadpoor.paperlinks debug -bool YES`.
+/// Off unless `defaults write com.alirezamohammadpoor.sidestep debug -bool YES`.
 /// Writes reasons and timings to the system log, never addresses.
 let debugLog: Logger? = UserDefaults.standard.bool(forKey: "debug")
-    ? Logger(subsystem: "com.alirezamohammadpoor.paperlinks", category: "clicks") : nil
+    ? Logger(subsystem: Bundle.main.bundleIdentifier ?? "sidestep", category: "clicks") : nil
 
 /// Chromium builds its element tree only once something reads it. Reading down
 /// to the web page makes it ready before the first click.
@@ -334,7 +335,15 @@ final class ClickCatcher {
     }
 
     func stop() {
+        held = nil
         if let tap { CGEvent.tapEnable(tap: tap, enable: false) }
+    }
+
+    /// Starts watching, or turns the watch back on after `stop`.
+    func resume() -> Bool {
+        guard let tap else { return start() }
+        CGEvent.tapEnable(tap: tap, enable: true)
+        return true
     }
 
     static func wake(_ running: NSRunningApplication?) {
@@ -348,7 +357,8 @@ final class ClickCatcher {
         switch type {
         case .leftMouseDown:
             held = nil
-            guard isPlainClick(event.flags), let pid = allowedAppPID(at: event.location) else { return false }
+            guard !Settings.shared.paused, isPlainClick(event.flags),
+                  let pid = allowedAppPID(at: event.location) else { return false }
             let began = Date()
             let url = linkURL(at: event.location, in: pid)
             let click = HeldClick(
@@ -359,7 +369,7 @@ final class ClickCatcher {
                 let outcome = click != nil ? "held for its app" : url.map(shape(of:)) ?? lookupNote
                 debugLog.notice("click: \(outcome, privacy: .public), lookup \(ms) ms")
             }
-            guard let click, location(of: click.appID) != nil else { return false }
+            guard let click, Settings.shared.takes(click.appID), location(of: click.appID) != nil else { return false }
             held = click
             return true
 
@@ -376,7 +386,7 @@ final class ClickCatcher {
         case .tapDisabledByTimeout, .tapDisabledByUserInput:
             held = nil
             // Without the permission, turning the tap back on could block clicks.
-            guard AXIsProcessTrusted(), let tap else { exit(0) }
+            guard AXIsProcessTrusted(), Settings.shared.watching, let tap else { return false }
             CGEvent.tapEnable(tap: tap, enable: true)
             return false
 
@@ -411,6 +421,7 @@ final class ClickCatcher {
                 debugLog?.notice("open: failed after \(ms) ms, \(error.domain, privacy: .public) \(error.code), sent to browser")
             } else {
                 debugLog?.notice("open: app took it after \(ms) ms")
+                DispatchQueue.main.async { MainActor.assumeIsolated { Settings.shared.countOne() } }
             }
             // The click was held back, so fall back to the default browser.
             if error != nil { NSWorkspace.shared.open(click.original) }
@@ -468,34 +479,39 @@ if arguments.contains("--request-access") {
 
 let app = NSApplication.shared
 app.setActivationPolicy(.accessory)
-
-guard AXIsProcessTrusted() else {
-    let message = "Paper Links needs the Accessibility permission"
-    let detail = "Turn on Paper Links in System Settings > Privacy & Security > Accessibility, "
-        + "then open it again. Until then it does nothing."
-    print("\(message). \(detail)")
-    if !arguments.contains("--quiet") {
-        let alert = NSAlert()
-        alert.messageText = message
-        alert.informativeText = detail
-        app.activate()
-        alert.runModal()
-    }
-    exit(0)
-}
-
 AXUIElementSetMessagingTimeout(AXUIElementCreateSystemWide(), axTimeout)
 let catcher = ClickCatcher()
 
 if arguments.contains("--probe") {
+    guard AXIsProcessTrusted() else {
+        print("\(appName) needs the Accessibility permission first.")
+        exit(0)
+    }
     catcher.probe()
+    exit(0)
+}
+
+// Draws the panel to a PNG without touching the menu bar. For design checks.
+if let flag = arguments.firstIndex(of: "--snapshot"), arguments.count > flag + 1 {
+    let settings = Settings.shared
+    settings.trusted = !arguments.contains("--no-access")
+    let view = PanelView(settings: settings, installed: Set(rules.map(\.appID).filter {
+        NSWorkspace.shared.urlForApplication(withBundleIdentifier: $0) != nil
+    }), askForAccess: {})
+        .background(Color(nsColor: .windowBackgroundColor))
+        .environment(\.colorScheme, arguments.contains("--dark") ? .dark : .light)
+    let renderer = ImageRenderer(content: view)
+    renderer.scale = 2
+    guard let image = renderer.nsImage, let tiff = image.tiffRepresentation,
+          let png = NSBitmapImageRep(data: tiff)?.representation(using: .png, properties: [:]) else { exit(1) }
+    try? png.write(to: URL(fileURLWithPath: arguments[flag + 1]))
     exit(0)
 }
 
 let me = NSRunningApplication.current
 if NSRunningApplication.runningApplications(withBundleIdentifier: me.bundleIdentifier ?? "")
     .contains(where: { $0.processIdentifier != me.processIdentifier }) {
-    print("Paper Links is already running.")
+    print("\(appName) is already running.")
     exit(0)
 }
 
@@ -503,28 +519,41 @@ if NSRunningApplication.runningApplications(withBundleIdentifier: me.bundleIdent
 let activity = ProcessInfo.processInfo.beginActivity(
     options: [.userInitiatedAllowingIdleSystemSleep, .latencyCritical], reason: "Watching for clicks")
 
-let activation = NSWorkspace.shared.notificationCenter.addObserver(
-    forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main) { note in
-    let running = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
-    MainActor.assumeIsolated { ClickCatcher.wake(running) }
-}
-
-// Quit as soon as the permission is taken away.
-let permission = DistributedNotificationCenter.default().addObserver(
-    forName: .init("com.apple.accessibility.api"), object: nil, queue: .main) { _ in
-    DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
-        MainActor.assumeIsolated {
-            if !AXIsProcessTrusted() {
-                catcher.stop()
-                exit(0)
-            }
-        }
+/// Watches for clicks while the permission is there, and stops the moment it is not.
+@MainActor
+func followPermission() {
+    let trusted = AXIsProcessTrusted()
+    if trusted == Settings.shared.trusted, trusted == Settings.shared.watching { return }
+    Settings.shared.trusted = trusted
+    if trusted {
+        Settings.shared.watching = catcher.resume()
+        if Settings.shared.watching { ClickCatcher.wake(NSWorkspace.shared.frontmostApplication) }
+    } else {
+        catcher.stop()
+        Settings.shared.watching = false
     }
 }
 
-guard catcher.start() else {
-    print("macOS did not allow Paper Links to watch for clicks.")
-    exit(0)
+let menuBarItem = MenuBarItem {
+    // Shows the macOS prompt once, then System Settings does the rest.
+    _ = AXIsProcessTrustedWithOptions(["AXTrustedCheckOptionPrompt": true] as CFDictionary)
+    NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")!)
 }
-ClickCatcher.wake(NSWorkspace.shared.frontmostApplication)
+
+let activation = NSWorkspace.shared.notificationCenter.addObserver(
+    forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main) { note in
+    let running = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
+    MainActor.assumeIsolated { if Settings.shared.watching { ClickCatcher.wake(running) } }
+}
+
+// The permission can be given or taken away while the app runs.
+let permission = DistributedNotificationCenter.default().addObserver(
+    forName: .init("com.apple.accessibility.api"), object: nil, queue: .main) { _ in
+    DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { MainActor.assumeIsolated { followPermission() } }
+}
+let permissionCheck = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { _ in
+    MainActor.assumeIsolated { followPermission() }
+}
+
+followPermission()
 app.run()
