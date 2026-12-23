@@ -191,6 +191,10 @@ func linkURL(at point: CGPoint, in pid: pid_t) -> URL? {
     }
 
     let names = [kAXRoleAttribute, kAXURLAttribute, kAXParentAttribute] as CFArray
+    var trail: [String] = []
+    if debugLog != nil, let classes = attribute(element, "AXDOMClassList") as? [String] {
+        trail.append("[" + classes.prefix(6).joined(separator: " ") + "]")
+    }
     for _ in 0...maxParents {
         guard Date() < deadline else {
             lookupNote = "ran out of time"
@@ -202,6 +206,7 @@ func linkURL(at point: CGPoint, in pid: pid_t) -> URL? {
             lookupNote = "could not read element (AX error \(read.rawValue))"
             return nil
         }
+        trail.append((values[0] as? String ?? "?").replacingOccurrences(of: "AX", with: ""))
         if values[0] as? String == "AXLink" {
             lookupNote = values[1] is URL ? "link" : "link without address"
             return values[1] as? URL
@@ -212,7 +217,7 @@ func linkURL(at point: CGPoint, in pid: pid_t) -> URL? {
         }
         element = values[2] as! AXUIElement
     }
-    lookupNote = "no link within \(maxParents) parents"
+    lookupNote = "no link within \(maxParents) parents: " + trail.joined(separator: ">")
     return nil
 }
 
