@@ -212,10 +212,23 @@ func linkURL(at point: CGPoint, in pid: pid_t) -> URL? {
             lookupNote = "could not read element (AX error \(read.rawValue))"
             return nil
         }
-        trail.append((values[0] as? String ?? "?").replacingOccurrences(of: "AX", with: ""))
+        var step = (values[0] as? String ?? "?").replacingOccurrences(of: "AX", with: "")
+        if debugLog != nil, trail.count < 6 {
+            // Class names and sub-role only, never text or addresses.
+            if let sub = attribute(element, kAXSubroleAttribute) as? String { step += "/" + sub.replacingOccurrences(of: "AX", with: "") }
+            if let classes = attribute(element, "AXDOMClassList") as? [String], !classes.isEmpty {
+                step += "[" + classes.prefix(3).joined(separator: " ") + "]"
+            }
+        }
+        trail.append(step)
         if values[0] as? String == "AXLink" {
             lookupNote = values[1] is URL ? "link" : "link without address"
             return values[1] as? URL
+        }
+        // Some links are drawn as a button or a plain group that still carries an address.
+        if let url = values[1] as? URL, values[0] as? String != "AXWebArea" {
+            lookupNote = "address on a \(values[0] as? String ?? "?")"
+            return url
         }
         guard CFGetTypeID(values[2]) == AXUIElementGetTypeID() else {
             lookupNote = "no link here (\(values[0] as? String ?? "?"))"
@@ -368,7 +381,7 @@ final class ClickCatcher {
                 clickCount: event.getIntegerValueField(.mouseEventClickState))
             if let debugLog {
                 let ms = Int(Date().timeIntervalSince(began) * 1000)
-                let outcome = click != nil ? "held for its app" : url.map(shape(of:)) ?? lookupNote
+                let outcome = click != nil ? "held for its app (\(lookupNote))" : url.map(shape(of:)) ?? lookupNote
                 debugLog.notice("click: \(outcome, privacy: .public), lookup \(ms) ms")
             }
             guard let click, Settings.shared.takes(click.appID), location(of: click.appID) != nil else { return false }
