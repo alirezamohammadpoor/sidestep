@@ -221,6 +221,20 @@ func linkURL(at point: CGPoint, in pid: pid_t) -> URL? {
     return nil
 }
 
+/// A link the rules did not take, described without its address: the host only
+/// when it belongs to a known app's site, and the path as part lengths.
+func shape(of url: URL) -> String {
+    let host = url.host?.lowercased() ?? ""
+    let sites = ["paper.design", "linear.app", "spotify.com", "discord.com"]
+    guard sites.contains(where: { host == $0 || host.hasSuffix("." + $0) }) else {
+        let wrapped = sites.first { url.absoluteString.lowercased().contains($0) }
+        return "ordinary link" + (wrapped.map { ", wraps a \($0) address" } ?? "")
+    }
+    let parts = url.path.split(separator: "/").enumerated().map { $0.offset == 0 ? String($0.element) : "<\($0.element.count)>" }
+    return "not taken: \(url.scheme ?? "?")://\(host)/\(parts.joined(separator: "/"))"
+        + (url.port != nil ? ", has port" : "") + (url.query != nil ? ", has query" : "")
+}
+
 /// Why the last lookup ended as it did. Never holds an address.
 nonisolated(unsafe) var lookupNote = ""
 
@@ -308,7 +322,7 @@ final class ClickCatcher {
                 clickCount: event.getIntegerValueField(.mouseEventClickState))
             if let debugLog {
                 let ms = Int(Date().timeIntervalSince(began) * 1000)
-                let outcome = click != nil ? "held for its app" : url != nil ? "ordinary link" : lookupNote
+                let outcome = click != nil ? "held for its app" : url.map(shape(of:)) ?? lookupNote
                 debugLog.notice("click: \(outcome, privacy: .public), lookup \(ms) ms")
             }
             guard let click, location(of: click.appID) != nil else { return false }
@@ -322,6 +336,7 @@ final class ClickCatcher {
                 allowedAppPID(at: point).flatMap { linkURL(at: point, in: $0) }
             }
             if opens { open(click) }
+            debugLog?.notice("release: \(opens ? "opening" : click.clickCount > 1 ? "skipped, double click" : "skipped, moved off the link", privacy: .public)")
             return true
 
         case .tapDisabledByTimeout, .tapDisabledByUserInput:
@@ -355,7 +370,14 @@ final class ClickCatcher {
             workspace.open(click.original)
             return
         }
+        let began = Date()
         workspace.open([click.link], withApplicationAt: app, configuration: .init()) { _, error in
+            let ms = Int(Date().timeIntervalSince(began) * 1000)
+            if let error = error as NSError? {
+                debugLog?.notice("open: failed after \(ms) ms, \(error.domain, privacy: .public) \(error.code), sent to browser")
+            } else {
+                debugLog?.notice("open: app took it after \(ms) ms")
+            }
             // The click was held back, so fall back to the default browser.
             if error != nil { NSWorkspace.shared.open(click.original) }
         }
