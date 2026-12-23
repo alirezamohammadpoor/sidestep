@@ -238,8 +238,10 @@ func linkURL(at point: CGPoint, in pid: pid_t) -> URL? {
     }
     // A message that was just drawn can answer with its whole row instead of
     // the link inside it, so look down from the row as well.
-    if let url = linkBelow(first, at: point, deadline: deadline) {
-        lookupNote = "link, found below the element at the pointer"
+    // In a list the answer can even be the text beside the link, so the search
+    // starts from the highest parent reached. Only branches under the pointer are followed.
+    if let url = linkBelow(first, at: point, deadline: deadline) ?? linkBelow(element, at: point, deadline: deadline) {
+        lookupNote = "link, found by searching under the pointer"
         return url
     }
     lookupNote = "no link within \(maxParents) parents: " + trail.joined(separator: ">")
