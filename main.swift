@@ -31,8 +31,9 @@ struct Rule: Sendable {
 /// Only path shapes each app is known to open. Query and fragment are dropped.
 let rules: [Rule] = [
     Rule(app: "Paper", appID: "com.todesktop.2601167vjw8xe", host: "app.paper.design") { path in
-        guard let m = path.wholeMatch(of: /\/file\/([A-Za-z0-9]+)(?:\/([A-Za-z0-9]+))?\/?/) else { return nil }
-        return "paper://file/\(m.1)" + (m.2.map { "/\($0)" } ?? "")
+        // File, then optionally a page, then optionally a layer on that page.
+        guard let m = path.wholeMatch(of: /\/file\/([A-Za-z0-9]+)((?:\/[A-Za-z0-9_-]+){0,2})\/?/) else { return nil }
+        return "paper://file/\(m.1)\(m.2)"
     },
     // Page kinds from linear.app's own app-association file.
     Rule(app: "Linear", appID: "com.linear", host: "linear.app") { path in
@@ -118,7 +119,8 @@ func runSelfTest() -> Never {
         ("host as user name", "https://app.paper.design@example.com/file/01ABC", nil),
         ("http", "http://app.paper.design/file/01ABC/Pa1", nil),
         ("ordinary link", "https://example.com/file/01ABC", nil),
-        ("extra path part", "https://app.paper.design/file/01ABC/Pa1/more", nil),
+        ("file, page and layer", "https://app.paper.design/file/01ABC/Pa1/a1Z", "paper://file/01ABC/Pa1/a1Z"),
+        ("too many path parts", "https://app.paper.design/file/01ABC/Pa1/a1Z/more", nil),
         ("encoded characters", "https://app.paper.design/file/01ABC%2FPa1", nil),
         ("linear issue", "https://linear.app/acme/issue/ALI-19/some-title", "linear://acme/issue/ALI-19/some-title"),
         ("linear issue, short", "https://linear.app/acme/issue/ALI-19", "linear://acme/issue/ALI-19"),
