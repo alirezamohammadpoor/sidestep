@@ -9,6 +9,8 @@ import ApplicationServices
 
 let allowedApps: Set<String> = ["com.anthropic.claudefordesktop"]
 let maxParents = 8
+/// How far below the element at the pointer a link is looked for.
+let maxDepthBelow = 12
 let axTimeout: Float = 0.05
 /// Upper bound for a whole lookup; one slow answer can add axTimeout on top.
 let lookupBudget: TimeInterval = 0.1
@@ -189,6 +191,7 @@ func linkURL(at point: CGPoint, in pid: pid_t) -> URL? {
         lookupNote = "no element at pointer (AX error \(hit.rawValue))"
         return nil
     }
+    let first = element
 
     let names = [kAXRoleAttribute, kAXURLAttribute, kAXParentAttribute] as CFArray
     var trail: [String] = []
@@ -217,7 +220,38 @@ func linkURL(at point: CGPoint, in pid: pid_t) -> URL? {
         }
         element = values[2] as! AXUIElement
     }
+    // A message that was just drawn can answer with its whole row instead of
+    // the link inside it, so look down from the row as well.
+    if let url = linkBelow(first, at: point, deadline: deadline) {
+        lookupNote = "link, found below the element at the pointer"
+        return url
+    }
     lookupNote = "no link within \(maxParents) parents: " + trail.joined(separator: ">")
+    return nil
+}
+
+/// Follows only the children whose frame holds the point, down to a link.
+func linkBelow(_ start: AXUIElement, at point: CGPoint, deadline: Date) -> URL? {
+    let names = [kAXRoleAttribute, kAXURLAttribute, "AXFrame" as CFString] as CFArray
+    var level = [start]
+    for _ in 0..<maxDepthBelow {
+        var next: [AXUIElement] = []
+        for parent in level {
+            for child in attribute(parent, kAXChildrenAttribute) as? [AXUIElement] ?? [] {
+                guard Date() < deadline else { return nil }
+                var result: CFArray?
+                guard AXUIElementCopyMultipleAttributeValues(child, names, [], &result) == .success,
+                      let values = result as? [AnyObject], values.count == 3,
+                      CFGetTypeID(values[2]) == AXValueGetTypeID() else { continue }
+                var frame = CGRect.zero
+                guard AXValueGetValue(values[2] as! AXValue, .cgRect, &frame), frame.contains(point) else { continue }
+                if values[0] as? String == "AXLink" { return values[1] as? URL }
+                next.append(child)
+            }
+        }
+        if next.isEmpty { return nil }
+        level = next
+    }
     return nil
 }
 
