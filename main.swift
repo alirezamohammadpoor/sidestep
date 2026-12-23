@@ -4,6 +4,7 @@
 // Listens to the left mouse button only. No keyboard, network, logging or files.
 
 import AppKit
+import os
 import ApplicationServices
 
 let allowedApps: Set<String> = ["com.anthropic.claudefordesktop"]
@@ -182,22 +183,46 @@ func attribute(_ element: AXUIElement, _ name: String) -> CFTypeRef? {
 func linkURL(at point: CGPoint, in pid: pid_t) -> URL? {
     let deadline = Date(timeIntervalSinceNow: lookupBudget)
     var found: AXUIElement?
-    guard AXUIElementCopyElementAtPosition(
-        AXUIElementCreateApplication(pid), Float(point.x), Float(point.y), &found) == .success,
-        var element = found else { return nil }
+    let hit = AXUIElementCopyElementAtPosition(
+        AXUIElementCreateApplication(pid), Float(point.x), Float(point.y), &found)
+    guard hit == .success, var element = found else {
+        lookupNote = "no element at pointer (AX error \(hit.rawValue))"
+        return nil
+    }
 
     let names = [kAXRoleAttribute, kAXURLAttribute, kAXParentAttribute] as CFArray
     for _ in 0...maxParents {
-        guard Date() < deadline else { return nil }
+        guard Date() < deadline else {
+            lookupNote = "ran out of time"
+            return nil
+        }
         var result: CFArray?
-        guard AXUIElementCopyMultipleAttributeValues(element, names, [], &result) == .success,
-              let values = result as? [AnyObject], values.count == 3 else { return nil }
-        if values[0] as? String == "AXLink" { return values[1] as? URL }
-        guard CFGetTypeID(values[2]) == AXUIElementGetTypeID() else { return nil }
+        let read = AXUIElementCopyMultipleAttributeValues(element, names, [], &result)
+        guard read == .success, let values = result as? [AnyObject], values.count == 3 else {
+            lookupNote = "could not read element (AX error \(read.rawValue))"
+            return nil
+        }
+        if values[0] as? String == "AXLink" {
+            lookupNote = values[1] is URL ? "link" : "link without address"
+            return values[1] as? URL
+        }
+        guard CFGetTypeID(values[2]) == AXUIElementGetTypeID() else {
+            lookupNote = "no link here (\(values[0] as? String ?? "?"))"
+            return nil
+        }
         element = values[2] as! AXUIElement
     }
+    lookupNote = "no link within \(maxParents) parents"
     return nil
 }
+
+/// Why the last lookup ended as it did. Never holds an address.
+nonisolated(unsafe) var lookupNote = ""
+
+/// Off unless `defaults write com.alirezamohammadpoor.paperlinks debug -bool YES`.
+/// Writes reasons and timings to the system log, never addresses.
+let debugLog: Logger? = UserDefaults.standard.bool(forKey: "debug")
+    ? Logger(subsystem: "com.alirezamohammadpoor.paperlinks", category: "clicks") : nil
 
 /// Chromium builds its element tree only once something reads it. Reading down
 /// to the web page makes it ready before the first click.
@@ -270,13 +295,18 @@ final class ClickCatcher {
         switch type {
         case .leftMouseDown:
             held = nil
-            guard isPlainClick(event.flags), let pid = allowedAppPID(at: event.location),
-                  let click = HeldClick(
-                      url: linkURL(at: event.location, in: pid), flags: event.flags,
-                      point: event.location,
-                      clickCount: event.getIntegerValueField(.mouseEventClickState)),
-                  location(of: click.appID) != nil
-            else { return false }
+            guard isPlainClick(event.flags), let pid = allowedAppPID(at: event.location) else { return false }
+            let began = Date()
+            let url = linkURL(at: event.location, in: pid)
+            let click = HeldClick(
+                url: url, flags: event.flags, point: event.location,
+                clickCount: event.getIntegerValueField(.mouseEventClickState))
+            if let debugLog {
+                let ms = Int(Date().timeIntervalSince(began) * 1000)
+                let outcome = click != nil ? "held for its app" : url != nil ? "ordinary link" : lookupNote
+                debugLog.notice("click: \(outcome, privacy: .public), lookup \(ms) ms")
+            }
+            guard let click, location(of: click.appID) != nil else { return false }
             held = click
             return true
 
