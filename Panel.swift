@@ -138,7 +138,8 @@ struct PanelView: View {
             }
             .frame(height: 20)
         }
-        .padding(16)
+        .padding(.horizontal, 16)
+        .padding(.vertical, 10)
         .frame(width: 232)
         .onAppear { settings.refreshCount() }
     }
@@ -157,9 +158,9 @@ struct PanelView: View {
 // MARK: - Menu bar item
 
 @MainActor
-final class MenuBarItem: NSObject {
+final class MenuBarItem: NSObject, NSMenuDelegate {
     private let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
-    private let popover = NSPopover()
+    private let menu = NSMenu()
     private let settings = Settings.shared
     private var watching: [Any] = []
 
@@ -168,13 +169,21 @@ final class MenuBarItem: NSObject {
         let installed = Set(rules.map(\.appID).filter {
             NSWorkspace.shared.urlForApplication(withBundleIdentifier: $0) != nil
         })
-        popover.behavior = .transient
-        popover.contentViewController = NSHostingController(
-            rootView: PanelView(settings: settings, installed: installed, askForAccess: askForAccess))
+        // A menu, so the panel hangs from the menu bar like every system one.
+        let panel = NSHostingView(rootView: PanelView(
+            settings: settings, installed: installed,
+            askForAccess: { [weak self] in
+                self?.menu.cancelTracking()
+                askForAccess()
+            }))
+        panel.frame.size = panel.fittingSize
+        let row = NSMenuItem()
+        row.view = panel
+        menu.addItem(row)
+        menu.delegate = self
+        item.menu = menu
         item.button?.image = MenuBarItem.glyph()
         item.button?.setAccessibilityLabel(appName)
-        item.button?.target = self
-        item.button?.action = #selector(toggle)
         refresh()
         watching = [
             settings.$paused.sink { [weak self] _ in DispatchQueue.main.async { self?.refresh() } },
@@ -187,15 +196,8 @@ final class MenuBarItem: NSObject {
         item.button?.appearsDisabled = settings.paused || !settings.trusted
     }
 
-    @objc private func toggle() {
-        guard let button = item.button else { return }
-        if popover.isShown {
-            popover.performClose(nil)
-        } else {
-            settings.refreshCount()
-            popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
-            popover.contentViewController?.view.window?.makeKey()
-        }
+    func menuWillOpen(_ menu: NSMenu) {
+        settings.refreshCount()
     }
 
     /// An arrow that arcs over a dot. 16 pt template image, 1.5 pt strokes.
