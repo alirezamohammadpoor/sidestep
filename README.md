@@ -10,7 +10,8 @@ behind. Sidestep catches the click instead. Your default browser stays as it is.
 
 ## What it does
 
-- Watches left clicks in the Claude desktop app (`allowedApps` in `main.swift`).
+- Watches left clicks in Claude, Slack, Linear, Scape, Notion, Notes and Mail (`allowedApps` in `main.swift`). Claude, Slack, Linear and Scape are measured; Notion, Notes and Mail are not yet.
+- A link to the app you are already in is left alone.
 - If the click is on a link in the rule table, it opens the app link instead:
 
 | Web link | Opens |
@@ -48,7 +49,7 @@ click the Sidestep icon in the menu bar and choose **Allow access**.
 ## Check
 
     Sidestep --self-test          # link and click rules
-    Sidestep --probe              # looks up every visible link like a click would, prints counts
+    Sidestep --probe [bundle id]  # looks up every visible link like a click would, prints counts
     Sidestep --snapshot out.png   # draws the panel to an image
 
 `tools/audit.swift` is a deeper read-only check: it tests the lookup at many

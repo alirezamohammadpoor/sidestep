@@ -8,7 +8,15 @@ import os
 import SwiftUI
 import ApplicationServices
 
-let allowedApps: Set<String> = ["com.anthropic.claudefordesktop"]
+let allowedApps: Set<String> = [
+    "com.anthropic.claudefordesktop",   // Claude: measured, 1 to 10 ms
+    "com.tinyspeck.slackmacgap",        // Slack: measured, 8 ms
+    "com.linear",                       // Linear: measured, 8 ms
+    "com.todesktop.250714ze0s6yf",      // Scape: measured, 8 ms
+    "notion.id",                        // Notion: same engine as the above, not measured yet
+    "com.apple.Notes",                  // Notes: native text, measured in TextEdit only
+    "com.apple.mail",                   // Mail: not measured yet
+]
 let maxParents = 8
 /// How far below the element at the pointer a link is looked for.
 let maxDepthBelow = 12
@@ -385,7 +393,9 @@ final class ClickCatcher {
                 let outcome = click != nil ? "held for its app (\(lookupNote))" : url.map(shape(of:)) ?? lookupNote
                 debugLog.notice("click: \(outcome, privacy: .public), lookup \(ms) ms")
             }
-            guard let click, Settings.shared.takes(click.appID), location(of: click.appID) != nil else { return false }
+            // A link to the app you are already in is that app's own business.
+            guard let click, click.appID != workspace.frontmostApplication?.bundleIdentifier,
+                  Settings.shared.takes(click.appID), location(of: click.appID) != nil else { return false }
             held = click
             return true
 
@@ -448,9 +458,12 @@ final class ClickCatcher {
 
     /// Looks up every visible link in the allowed apps exactly as a click would.
     /// Prints counts only.
-    func probe() {
-        for app in workspace.runningApplications where allowedApps.contains(app.bundleIdentifier ?? "") {
+    /// `only` names one app to check even when it is not a watched app or in front.
+    func probe(only: String? = nil) {
+        let wanted = only.map { [$0] } ?? allowedApps
+        for app in workspace.runningApplications where wanted.contains(app.bundleIdentifier ?? "") {
             let pid = app.processIdentifier
+            var roles: [String: Int] = [:]
             wakeElementTree(of: pid)
             Thread.sleep(forTimeInterval: 1)
             var queue = [AXUIElementCreateApplication(pid)], index = 0
@@ -468,13 +481,14 @@ final class ClickCatcher {
                 var rect = CGRect.zero
                 AXValueGetValue(frame as! AXValue, .cgRect, &rect)
                 let center = CGPoint(x: rect.midX, y: rect.midY)
-                guard !rect.isEmpty, let owner = allowedAppPID(at: center) else { continue }
+                guard !rect.isEmpty, let owner = only != nil ? pid : allowedAppPID(at: center) else { continue }
                 let begin = Date()
                 let hit = linkURL(at: center, in: owner)
                 slowest = max(slowest, Date().timeIntervalSince(begin))
                 tested += 1
-                if hit == url { matched += 1 }
+                if hit == url { matched += 1 } else { roles[lookupNote.prefix(40).description, default: 0] += 1 }
             }
+            if only != nil { print("\(only!): \(index) elements; misses: \(roles)") }
             print("links: \(links), full https address: \(https), app links: \(appLinks)")
             print("looked up by position: \(tested), same address: \(matched),",
                   "slowest: \(Int(slowest * 1000)) ms")
@@ -503,7 +517,8 @@ if arguments.contains("--probe") {
         print("\(appName) needs the Accessibility permission first.")
         exit(0)
     }
-    catcher.probe()
+    let flag = arguments.firstIndex(of: "--probe")!
+    catcher.probe(only: arguments.count > flag + 1 ? arguments[flag + 1] : nil)
     exit(0)
 }
 
