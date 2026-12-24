@@ -1,41 +1,58 @@
 # Sidestep
 
-A tiny Mac helper. A plain click on a web link that belongs to a desktop app
-opens that app directly, without the browser.
+A menu bar helper for the Mac. Click a link to Paper, Linear, Spotify or Discord
+and it opens in the desktop app right away, without a browser tab in between.
 
 macOS only lets an app's own maker do this properly (universal links, the way
-Figma does it). Paper, Linear, Spotify and Discord don't on the Mac, so this
-helper catches the click instead.
+Figma does it). These apps don't on the Mac, so their links open your browser
+first, which then hands over to the app a second or two later and leaves a tab
+behind. Sidestep catches the click instead. Your default browser stays as it is.
 
 ## What it does
 
-- Watches left clicks in the Claude desktop app only (`allowedApps` in `main.swift`).
+- Watches left clicks in the Claude desktop app (`allowedApps` in `main.swift`).
 - If the click is on a link in the rule table, it opens the app link instead:
 
 | Web link | Opens |
 | --- | --- |
-| `app.paper.design/file/...` | `paper://file/...` |
+| `app.paper.design/file/<file>[/<page>[/<layer>]]` | `paper://file/...` |
 | `linear.app/<workspace>/issue/...` and other workspace pages | `linear://...` |
 | `open.spotify.com/track/...` and album, artist, playlist, episode, show | `spotify:...` |
 | `discord.com/channels/...` | `discord://-/channels/...` |
 
-- Clicks with Cmd, Ctrl, Option or Shift, and every other link, pass through untouched.
+- Every other link, and any click with Cmd, Ctrl, Option or Shift, passes through untouched.
 - If the app is missing or refuses the link, the link opens in the browser as usual.
-- No keyboard access, no network, no logging, no files.
 
-## Build and install
+The menu bar panel turns it on or off, has one switch per app, and shows how
+many links it handed over today.
 
-    ./build.sh
-    ditto "build/Sidestep.app" ~/Applications/"Sidestep.app"
-    open ~/Applications/"Sidestep.app"
+## Privacy
 
-Grant it Accessibility in System Settings > Privacy & Security. To start it at
-login, copy `com.alirezamohammadpoor.sidestep.plist` to `~/Library/LaunchAgents`.
+Sidestep needs the Accessibility permission, because that is how it reads the
+link under the pointer. It reads nothing else: no keyboard, no page text.
+It stores one number, today's count. The only network use is the update check.
+An optional debug log (`defaults write com.alirezamohammadpoor.sidestep debug -bool YES`)
+records why a click was or wasn't taken, never the address.
+
+## Install
+
+Requires macOS 14 and the Xcode command line tools.
+
+    ./install.sh
+
+This builds the app, puts it in `~/Applications`, and starts it at login. Then
+click the Sidestep icon in the menu bar and choose **Allow access**.
+
+`build.sh` needs Sparkle in `vendor/`; it prints the one command to fetch it.
 
 ## Check
 
-    Sidestep --self-test   # link and click rules
-    Sidestep --probe       # looks up every visible link like a click would, prints counts
+    Sidestep --self-test          # link and click rules
+    Sidestep --probe              # looks up every visible link like a click would, prints counts
+    Sidestep --snapshot out.png   # draws the panel to an image
+
+`tools/audit.swift` is a deeper read-only check: it tests the lookup at many
+points inside and around every link in the Claude window.
 
 ## Add an app
 
@@ -44,9 +61,21 @@ and the path shapes the app is known to open, plus self-test cases.
 
 ## Known limits
 
-- The first click right after Claude starts may still go to the browser, because Claude builds its link tree lazily.
-- A drag or text selection can't start on a matched link: the mouse down is held back.
-- It only acts when the allowed app is already in front.
-- A link drawn as a button or card with no link element within 8 parents passes through.
-- Link lookup runs inside the click path (2 to 3 ms measured in Claude, 100 ms cap). Measure it for each source app you add.
-- Not yet tested with real input: modifier clicks, double clicks, multiple displays, permission being revoked while running.
+- Only a plain click on a real link can be caught. A button or card that opens a page through code, "Open link" in a right-click menu, and Enter on a focused link all go to the browser.
+- A drag or text selection can't start on a matched link, because the mouse down is held back.
+- It only acts when the watched app is already in front.
+- Link lookup runs inside the click path (1 to 10 ms measured in Claude, 100 ms cap). Measure it for each app you add to `allowedApps`.
+- Not yet tested: links wrapped over two lines, links in tables and cards, real clicks on Spotify and Discord links, multiple displays.
+
+## Why the lookup searches twice
+
+Chromium answers "what is under this point" from a single cached result, so
+right after one lookup the next one nearby can come back as the whole message
+row or the text beside the link. When the first answer has no link, Sidestep
+searches down from the highest parent it reached, following only the elements
+under the pointer.
+
+## Credits
+
+MIT license. Uses [Sparkle](https://sparkle-project.org) for updates and the
+Geist typeface (SIL Open Font License, see `Fonts/OFL.txt`).

@@ -2,23 +2,35 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-	<key>CFBundleIdentifier</key>
-	<string>com.alirezamohammadpoor.sidestep</string>
-	<key>CFBundleName</key>
-	<string>Sidestep</string>
 	<key>CFBundleDisplayName</key>
 	<string>Sidestep</string>
 	<key>CFBundleExecutable</key>
 	<string>Sidestep</string>
+	<key>CFBundleIconFile</key>
+	<string>AppIcon</string>
+	<key>CFBundleIdentifier</key>
+	<string>com.alirezamohammadpoor.sidestep</string>
+	<key>CFBundleName</key>
+	<string>Sidestep</string>
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>
-	<string>0.4.0</string>
+	<string>0.5.0</string>
 	<key>CFBundleVersion</key>
-	<string>4</string>
+	<string>5</string>
 	<key>LSMinimumSystemVersion</key>
 	<string>14.0</string>
 	<key>LSUIElement</key>
 	<true/>
+	<key>NSHumanReadableCopyright</key>
+	<string>MIT License</string>
+	<key>SUAutomaticallyUpdate</key>
+	<true/>
+	<key>SUEnableAutomaticChecks</key>
+	<true/>
+	<key>SUFeedURL</key>
+	<string>https://github.com/alirezamohammadpoor/sidestep/releases/latest/download/appcast.xml</string>
+	<key>SUPublicEDKey</key>
+	<string>67/nOpkeBWAPWYUUaHkAKTP7HtMKKwXIF7HzTxpKH0o=</string>
 </dict>
 </plist>

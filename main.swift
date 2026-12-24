@@ -572,4 +572,5 @@ let permissionCheck = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) {
 }
 
 followPermission()
+Updates.start()
 app.run()
