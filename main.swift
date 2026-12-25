@@ -19,11 +19,13 @@ let allowedApps: Set<String> = [
 ]
 let maxParents = 8
 /// How far below the element at the pointer a link is looked for.
-let maxDepthBelow = 12
+let maxDepthBelow = 48
 let axTimeout: Float = 0.05
 /// Upper bound for a whole lookup; one slow answer can add axTimeout on top.
 let lookupBudget: TimeInterval = 0.1
 let stillDistance: CGFloat = 3
+/// How long the pointer rests before the link under it is asked for ahead of the click.
+let restTime: TimeInterval = 0.04
 
 // MARK: - Rules (pure, covered by --self-test)
 
@@ -194,7 +196,29 @@ func attribute(_ element: AXUIElement, _ name: String) -> CFTypeRef? {
 /// The address of the link at a point (top-left origin) in one app, or nil on
 /// any error or timeout. Only link elements count: the page has an address too.
 func linkURL(at point: CGPoint, in pid: pid_t) -> URL? {
+    if let url = linkOnce(at: point, in: pid) { return url }
+    // Right after a scroll the app can answer with a whole area and an outdated
+    // layout below it. Asking makes it refresh, so a short wait and a second ask
+    // gets the real element. Only done when the first answer was that coarse.
+    guard coarseAnswer else { return nil }
+    let firstNote = lookupNote
+    Thread.sleep(forTimeInterval: secondAskDelay)
+    if let url = linkOnce(at: point, in: pid) {
+        lookupNote += ", on the second ask"
+        return url
+    }
+    lookupNote = firstNote + "; second ask: " + lookupNote.prefix(40)
+    return nil
+}
+
+/// Whether the last answer was an area far bigger than a link. For the second ask.
+nonisolated(unsafe) var coarseAnswer = false
+let secondAskDelay: TimeInterval = 0.03
+
+func linkOnce(at point: CGPoint, in pid: pid_t) -> URL? {
     let deadline = Date(timeIntervalSinceNow: lookupBudget)
+    searchDepth = 0
+    coarseAnswer = false
     var found: AXUIElement?
     let hit = AXUIElementCopyElementAtPosition(
         AXUIElementCreateApplication(pid), Float(point.x), Float(point.y), &found)
@@ -203,6 +227,11 @@ func linkURL(at point: CGPoint, in pid: pid_t) -> URL? {
         return nil
     }
     let first = element
+    if let frame = attribute(first, "AXFrame") {
+        var rect = CGRect.zero
+        AXValueGetValue(frame as! AXValue, .cgRect, &rect)
+        coarseAnswer = rect.width > 300 && rect.height > 100
+    }
 
     let names = [kAXRoleAttribute, kAXURLAttribute, kAXParentAttribute] as CFArray
     var trail: [String] = []
@@ -250,7 +279,7 @@ func linkURL(at point: CGPoint, in pid: pid_t) -> URL? {
         lookupNote = "link, found by searching under the pointer"
         return url
     }
-    lookupNote = (Date() >= deadline ? "ran out of time searching: " : "no link within \(maxParents) parents: ")
+    lookupNote = (Date() >= deadline ? "ran out of time searching: " : "no link within \(maxParents) parents (searched \(searchDepth) deep): ")
         + trail.joined(separator: ">")
     return nil
 }
@@ -259,7 +288,8 @@ func linkURL(at point: CGPoint, in pid: pid_t) -> URL? {
 func linkBelow(_ start: AXUIElement, at point: CGPoint, deadline: Date) -> URL? {
     let names = [kAXRoleAttribute, kAXURLAttribute, "AXFrame" as CFString] as CFArray
     var level = [start]
-    for _ in 0..<maxDepthBelow {
+    for depth in 0..<maxDepthBelow {
+        searchDepth = max(searchDepth, depth)
         var next: [AXUIElement] = []
         for parent in level {
             for child in attribute(parent, kAXChildrenAttribute) as? [AXUIElement] ?? [] {
@@ -293,6 +323,9 @@ func shape(of url: URL) -> String {
     return "not taken: \(url.scheme ?? "?")://\(host)/\(parts.joined(separator: "/"))"
         + (url.port != nil ? ", has port" : "") + (url.query != nil ? ", has query" : "")
 }
+
+/// How deep the last search below went. For the debug log.
+nonisolated(unsafe) var searchDepth = 0
 
 /// Why the last lookup ended as it did. Never holds an address.
 nonisolated(unsafe) var lookupNote = ""
@@ -355,18 +388,84 @@ final class ClickCatcher {
             userInfo: Unmanaged.passUnretained(self).toOpaque()) else { return false }
         self.tap = tap
         CFRunLoopAddSource(CFRunLoopGetMain(), CFMachPortCreateRunLoopSource(nil, tap, 0), .commonModes)
+        startPriming()
         return true
+    }
+
+    // MARK: Priming
+    //
+    // Chromium answers a position lookup from one cached result and refreshes it
+    // only after being asked. Right after a scroll, or on a link not asked about
+    // yet, the first answer is a whole row or the scroll area. So when the pointer
+    // comes to rest, ask once ahead of time. The click then gets the fresh answer.
+
+    private var primeTap: CFMachPort?
+    private var lastMove = Date.distantPast
+    private var lastPoint = CGPoint.zero
+    private var primePending = false
+    private let primeQueue = DispatchQueue(label: "prime", qos: .userInitiated)
+
+    /// Listens only, so pointer movement is never held up.
+    private func startPriming() {
+        let mask = CGEventMask(1 << CGEventType.mouseMoved.rawValue)
+            | CGEventMask(1 << CGEventType.scrollWheel.rawValue)
+        guard let tap = CGEvent.tapCreate(
+            tap: .cgSessionEventTap, place: .tailAppendEventTap, options: .listenOnly,
+            eventsOfInterest: mask,
+            callback: { _, _, event, info in
+                let catcher = Unmanaged<ClickCatcher>.fromOpaque(info!).takeUnretainedValue()
+                let point = event.location
+                MainActor.assumeIsolated { catcher.pointerMoved(to: point) }
+                return Unmanaged.passUnretained(event)
+            },
+            userInfo: Unmanaged.passUnretained(self).toOpaque()) else { return }
+        primeTap = tap
+        CFRunLoopAddSource(CFRunLoopGetMain(), CFMachPortCreateRunLoopSource(nil, tap, 0), .commonModes)
+    }
+
+    private func pointerMoved(to point: CGPoint) {
+        lastMove = Date()
+        lastPoint = point
+        guard !primePending else { return }
+        primePending = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + restTime) { [weak self] in
+            MainActor.assumeIsolated { self?.primeIfResting() }
+        }
+    }
+
+    private func primeIfResting() {
+        primePending = false
+        let waited = Date().timeIntervalSince(lastMove)
+        if waited < restTime * 0.8 {
+            // Still moving: look again once it has been still for long enough.
+            primePending = true
+            DispatchQueue.main.asyncAfter(deadline: .now() + restTime - waited) { [weak self] in
+                MainActor.assumeIsolated { self?.primeIfResting() }
+            }
+            return
+        }
+        guard !Settings.shared.paused, let pid = allowedAppPID(at: lastPoint) else { return }
+        let point = lastPoint
+        // Twice: the app's own layout can lag a scroll by a few hundred ms.
+        for delay in [0, 0.3] {
+            primeQueue.asyncAfter(deadline: .now() + delay) {
+                var found: AXUIElement?
+                AXUIElementCopyElementAtPosition(AXUIElementCreateApplication(pid), Float(point.x), Float(point.y), &found)
+            }
+        }
     }
 
     func stop() {
         held = nil
         if let tap { CGEvent.tapEnable(tap: tap, enable: false) }
+        if let primeTap { CGEvent.tapEnable(tap: primeTap, enable: false) }
     }
 
     /// Starts watching, or turns the watch back on after `stop`.
     func resume() -> Bool {
         guard let tap else { return start() }
         CGEvent.tapEnable(tap: tap, enable: true)
+        if let primeTap { CGEvent.tapEnable(tap: primeTap, enable: true) }
         return true
     }
 
