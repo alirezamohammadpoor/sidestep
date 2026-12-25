@@ -96,6 +96,28 @@ let rules: [Rule] = [
 
 /// The app link for a web link and the app that takes it, or nil for anything else.
 func appLink(for url: URL) -> (link: URL, appID: String)? {
+    directLink(for: url) ?? unwrapped(url).flatMap(directLink(for:))
+}
+
+/// The names sites use for the real address in an "you are leaving" link,
+/// such as youtube.com/redirect?q= or google.com/url?q=. Sign-in names such as
+/// `continue` and `redirect_uri` are left out on purpose.
+let wrapperNames: Set<String> = ["q", "url", "u", "to", "target", "dest", "destination", "href", "link"]
+
+/// The address a redirect link carries, when another site wraps it.
+func unwrapped(_ url: URL) -> URL? {
+    guard let parts = URLComponents(url: url, resolvingAgainstBaseURL: true),
+          parts.scheme?.lowercased() == "https", let host = parts.host else { return nil }
+    for item in parts.queryItems ?? [] where wrapperNames.contains(item.name.lowercased()) {
+        if let value = item.value, let inner = URL(string: value), let innerHost = inner.host,
+           !sameSite(host, innerHost) {
+            return inner
+        }
+    }
+    return nil
+}
+
+func directLink(for url: URL) -> (link: URL, appID: String)? {
     guard let parts = URLComponents(url: url, resolvingAgainstBaseURL: true),
           parts.scheme?.lowercased() == "https", let host = parts.host?.lowercased(),
           parts.port == nil, parts.user == nil, parts.password == nil,
@@ -216,6 +238,17 @@ func runSelfTest() -> Never {
                          ("linear.app", "LINEAR.app", true), ("mail.google.com", "app.paper.design", false)] {
         total += 1
         if sameSite(a, b) != want { failures += 1; print("FAIL same site \(a) \(b)") }
+    }
+    for (name, address, want) in [
+        ("youtube redirect", "https://www.youtube.com/redirect?event=video_description&redir_token=abc&q=https%3A%2F%2Fopen.spotify.com%2Fartist%2F1OF4A1WutbBWQDnkFm9psJ&v=xyz", "spotify:artist:1OF4A1WutbBWQDnkFm9psJ"),
+        ("google redirect", "https://www.google.com/url?sa=t&url=https%3A%2F%2Flinear.app%2Facme%2Fissue%2FABC-1%2Ftitle", "linear://acme/issue/ABC-1/title"),
+        ("sign-in continue is not a wrapper", "https://example.com/login?continue=https%3A%2F%2Fopen.spotify.com%2Ftrack%2F4uLU6hMCjMI75M1A2tKUQC", nil as String?),
+        ("same-site wrapper", "https://accounts.spotify.com/x?url=https%3A%2F%2Fopen.spotify.com%2Ftrack%2F4uLU6hMCjMI75M1A2tKUQC", nil),
+        ("wrapped ordinary", "https://www.youtube.com/redirect?q=https%3A%2F%2Fexample.com%2F", nil),
+    ] {
+        total += 1
+        let got = appLink(for: URL(string: address)!)?.link.absoluteString
+        if got != want { failures += 1; print("FAIL \(name): \(got ?? "nil")") }
     }
     print("\(total - failures)/\(total) passed")
     exit(failures == 0 ? 0 : 1)
@@ -529,7 +562,7 @@ final class ClickCatcher {
                 debugLog.notice("click: \(outcome, privacy: .public), lookup \(ms) ms")
             }
             // In a browser, a link on a page of the same site stays in the browser.
-            if click != nil, let url, let linkHost = url.host,
+            if click != nil, let url, let linkHost = (unwrapped(url) ?? url).host,
                browserApps.contains(NSRunningApplication(processIdentifier: pid)?.bundleIdentifier ?? "") {
                 guard let page = lastHit.flatMap(pageHost(of:)), !sameSite(page, linkHost) else {
                     debugLog?.notice("click: left to the browser, page is the same site or unknown")
