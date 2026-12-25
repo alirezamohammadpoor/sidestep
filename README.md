@@ -12,6 +12,7 @@ behind. Sidestep catches the click instead. Your default browser stays as it is.
 
 - Watches left clicks in Claude, Slack, Linear, Scape, Notion, Notes and Mail (`allowedApps` in `main.swift`). Claude, Slack, Linear and Scape are measured; Notion, Notes and Mail are not yet.
 - A link to the app you are already in is left alone.
+- In the Dia browser a link is taken only when the page it sits on belongs to another site, so open.spotify.com and the other web versions keep working by clicking. Links typed or pasted into the address bar are not seen.
 - If the click is on a link in the rule table, it opens the app link instead:
 
 | Web link | Opens |

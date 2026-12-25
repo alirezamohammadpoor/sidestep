@@ -16,7 +16,37 @@ let allowedApps: Set<String> = [
     "notion.id",                        // Notion: same engine as the above, not measured yet
     "com.apple.Notes",                  // Notes: native text, measured in TextEdit only
     "com.apple.mail",                   // Mail: not measured yet
+    "company.thebrowser.dia",           // Dia: only links on a page of another site
 ]
+
+/// Browsers. Here a link is taken only when the page it sits on belongs to
+/// another site, so the sites' own web versions keep working by clicking.
+let browserApps: Set<String> = ["company.thebrowser.dia"]
+
+/// The element the last lookup started from. For `pageHost`.
+nonisolated(unsafe) var lastHit: AXUIElement?
+
+/// The host of the page an element sits on: the outermost web area above it,
+/// so a frame embedded in a page counts as that page.
+func pageHost(of element: AXUIElement) -> String? {
+    var host: String?
+    var current = element
+    for _ in 0..<120 {
+        if attribute(current, kAXRoleAttribute) as? String == "AXWebArea",
+           let url = attribute(current, kAXURLAttribute) as? URL, let found = url.host {
+            host = found
+        }
+        guard let parent = attribute(current, kAXParentAttribute), CFGetTypeID(parent) == AXUIElementGetTypeID() else { break }
+        current = parent as! AXUIElement
+    }
+    return host
+}
+
+/// Whether two hosts are the same site, by their last two labels.
+func sameSite(_ a: String, _ b: String) -> Bool {
+    func site(_ host: String) -> String { host.lowercased().split(separator: ".").suffix(2).joined(separator: ".") }
+    return site(a) == site(b)
+}
 let maxParents = 8
 /// How far below the element at the pointer a link is looked for.
 let maxDepthBelow = 48
@@ -182,6 +212,11 @@ func runSelfTest() -> Never {
     check("release: second click of a double click does nothing",
           !hold(file, count: 2)!.opens(at: start) { _ in file })
 
+    for (a, b, want) in [("open.spotify.com", "accounts.spotify.com", true), ("www.google.com", "open.spotify.com", false),
+                         ("linear.app", "LINEAR.app", true), ("mail.google.com", "app.paper.design", false)] {
+        total += 1
+        if sameSite(a, b) != want { failures += 1; print("FAIL same site \(a) \(b)") }
+    }
     print("\(total - failures)/\(total) passed")
     exit(failures == 0 ? 0 : 1)
 }
@@ -227,6 +262,7 @@ func linkOnce(at point: CGPoint, in pid: pid_t) -> URL? {
         return nil
     }
     let first = element
+    lastHit = first
     if let frame = attribute(first, "AXFrame") {
         var rect = CGRect.zero
         AXValueGetValue(frame as! AXValue, .cgRect, &rect)
@@ -491,6 +527,14 @@ final class ClickCatcher {
                 let ms = Int(Date().timeIntervalSince(began) * 1000)
                 let outcome = click != nil ? "held for its app (\(lookupNote))" : url.map(shape(of:)) ?? lookupNote
                 debugLog.notice("click: \(outcome, privacy: .public), lookup \(ms) ms")
+            }
+            // In a browser, a link on a page of the same site stays in the browser.
+            if click != nil, let url, let linkHost = url.host,
+               browserApps.contains(NSRunningApplication(processIdentifier: pid)?.bundleIdentifier ?? "") {
+                guard let page = lastHit.flatMap(pageHost(of:)), !sameSite(page, linkHost) else {
+                    debugLog?.notice("click: left to the browser, page is the same site or unknown")
+                    return false
+                }
             }
             // A link to the app you are already in is that app's own business.
             guard let click, click.appID != workspace.frontmostApplication?.bundleIdentifier,
