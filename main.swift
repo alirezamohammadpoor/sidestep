@@ -623,6 +623,7 @@ if arguments.contains("--probe") {
 
 // Draws the panel to a PNG without touching the menu bar. For design checks.
 if let flag = arguments.firstIndex(of: "--snapshot"), arguments.count > flag + 1 {
+    Updates.start()
     let settings = Settings.shared
     settings.trusted = !arguments.contains("--no-access")
     let view = PanelView(settings: settings, installed: Set(rules.map(\.appID).filter {
@@ -664,6 +665,8 @@ func followPermission() {
     }
 }
 
+// Before the menu is built: the menu shows an update row only when updates are on.
+Updates.start()
 let menuBarItem = MenuBarItem {
     // Shows the macOS prompt once, then System Settings does the rest.
     _ = AXIsProcessTrustedWithOptions(["AXTrustedCheckOptionPrompt": true] as CFDictionary)
@@ -686,5 +689,4 @@ let permissionCheck = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) {
 }
 
 followPermission()
-Updates.start()
 app.run()

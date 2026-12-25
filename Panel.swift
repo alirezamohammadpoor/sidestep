@@ -85,7 +85,9 @@ struct PanelView: View {
     @ObservedObject var settings: Settings
     let installed: Set<String>
     let askForAccess: () -> Void
+    var checkForUpdates: () -> Void = {}
 
+    private let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? ""
     private let ink = Color.primary.opacity(0.85)
     private let quiet = Color.primary.opacity(0.4)
 
@@ -126,6 +128,18 @@ struct PanelView: View {
             }
 
             Rectangle().fill(Color.primary.opacity(0.12)).frame(height: 1).padding(.vertical, 10)
+
+            if Updates.available {
+                HStack {
+                    Button(action: checkForUpdates) {
+                        Text("Check for updates").font(PanelFont.sans(13)).foregroundStyle(ink)
+                    }
+                    .buttonStyle(.plain)
+                    Spacer()
+                    Text(version).font(PanelFont.mono(11)).foregroundStyle(quiet)
+                }
+                .frame(height: 28)
+            }
 
             HStack {
                 Button { NSApp.terminate(nil) } label: {
@@ -175,6 +189,10 @@ final class MenuBarItem: NSObject, NSMenuDelegate {
             askForAccess: { [weak self] in
                 self?.menu.cancelTracking()
                 askForAccess()
+            },
+            checkForUpdates: { [weak self] in
+                self?.menu.cancelTracking()
+                Updates.check()
             }))
         panel.frame.size = panel.fittingSize
         let row = NSMenuItem()
